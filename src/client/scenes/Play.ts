@@ -25,6 +25,9 @@ import {
   ARM_W,
   BANNER_KEY,
   CAMP_H,
+  CLOUD_H,
+  CLOUD_KEY,
+  CLOUD_W,
   CAMP_KEY,
   CRACK_KEY,
   DANGER_KEY,
@@ -34,6 +37,7 @@ import {
   ENGINE_W,
   PALETTE,
   TARGET_KEY,
+  SHADOW_KEY,
   SHARD_KEY,
   SPARK_KEY,
   STONE_KEY,
@@ -55,6 +59,13 @@ const TALL_MIN_CELL = 70;
 const MAX_CELL = 84;
 /** Baked static backdrop (keep wall, sheet, sky, ridge, towers, HUD panel). */
 const BACKDROP_KEY = 'backdrop';
+
+/** Linear blend of two 0xRRGGBB colours. */
+const lerpColor = (a: number, b: number, t: number): number => {
+  const ch = (c: number, sh: number): number => (c >> sh) & 0xff;
+  const m = (sh: number): number => Math.round(ch(a, sh) + (ch(b, sh) - ch(a, sh)) * t) << sh;
+  return m(16) | m(8) | m(0);
+};
 
 type Anchor = { x: number; y: number; ox: number; oy: number };
 
@@ -200,6 +211,10 @@ const ARM_FIRED = -150;
 /** Wind-up + swing until the sling lets go (ms). */
 const ARM_RELEASE_MS = 290;
 const BOULDER_FLIGHT_MS = 420;
+/** The rival camp sits far behind the wall: a touch of haze (alpha over the pale sky). */
+const CAMP_HAZE = 0.86;
+/** Boulder scale at the sling, as a share of a landed stone (it grows as it flies at you). */
+const BOULDER_FAR = 0.42;
 /** Battle-cry cloth behind the player's chain banner (the YOU blue). */
 const CRY_TINT = 0x2d62c4;
 
@@ -404,6 +419,8 @@ export class Play extends Phaser.Scene {
   private targetImgs: Phaser.GameObjects.Image[] = [];
   /** Masonry behind the stacked crests: redrawn only when a column height changes. */
   private wallG: Phaser.GameObjects.Graphics;
+  private clouds: Phaser.GameObjects.Image[] = [];
+  private cloudX: number[] = [];
   private wallSig = '';
   /** Boulders still in the air (their column's masonry waits for them). */
   private flying = new Set<Phaser.GameObjects.Image>();
@@ -606,42 +623,46 @@ export class Play extends Phaser.Scene {
       .setScale(1 / this.zoom);
   }
 
-  /** Open air over the wall: washed sky, faint woodcut hatching and two inked clouds. */
+  /**
+   * Open air over the wall, painted back to front with atmospheric perspective: a sky that
+   * pales toward the horizon, a far blue range, the rival's hill, then the nearer ground
+   * sloping down to the foot of your wall. Clouds are separate sprites (they drift).
+   */
   private drawSky(g: Phaser.GameObjects.Graphics, bx: number, top: number, bw: number, bb: number): void {
     const cell = this.L.cell;
-    g.fillStyle(PALETTE.sky, 1).fillRect(bx, top, bw, bb - top);
-    // Drop lanes: every other column a breath darker, edges dotted, so the six columns still read.
-    g.fillStyle(PALETTE.ink, 0.045);
-    for (let c = 1; c < this.cols; c += 2) g.fillRect(bx + c * cell, top, cell, bb - top);
-    g.fillStyle(PALETTE.ink, 0.16);
-    for (let c = 1; c < this.cols; c++) {
-      for (let y = top + 6; y < bb; y += 14) g.fillRect(bx + c * cell - 1, y, 2, 6);
+    const horizon = this.camp.ridgeY - 0.9 * cell;
+    // Sky: cool at the zenith, washing out toward the horizon.
+    const bands = 12;
+    for (let i = 0; i < bands; i++) {
+      const y0 = top + ((horizon - top) * i) / bands;
+      const c = lerpColor(0xd2dad5, 0xf1e9d0, i / (bands - 1));
+      g.fillStyle(c, 1).fillRect(bx, y0, bw, (horizon - top) / bands + 1);
     }
+    g.fillStyle(0xf1e9d0, 1).fillRect(bx, horizon, bw, bb - horizon);
     // Hatched sky near the top, thinning out toward the wall.
-    g.lineStyle(1.5, PALETTE.ink, 0.1);
+    g.lineStyle(1.5, PALETTE.ink, 0.08);
     for (let i = 0; i < 7; i++) {
       const y = top + 10 + i * 9;
       const inset = (i * 37) % 60;
       g.lineBetween(bx + 10 + inset, y, bx + bw - 14 - ((i * 53) % 70), y);
     }
-    const cloud = (cx: number, cy: number, k: number): void => {
-      const r = 0.16 * cell * k;
-      g.fillStyle(0xf3ecd6, 1);
-      g.lineStyle(2, PALETTE.ink, 0.45);
-      for (const [dx, dy, rr] of [
-        [-1.6, 0.3, 0.8],
-        [-0.6, -0.3, 1.1],
-        [0.6, -0.1, 1],
-        [1.6, 0.35, 0.75],
-      ] as const) {
-        g.fillCircle(cx + dx * r, cy + dy * r, rr * r);
-        g.strokeCircle(cx + dx * r, cy + dy * r, rr * r);
+    // Far range: pale and blue, barely inked, so it sits miles behind the camp.
+    const range = (y0: number, amp: number, k: number, ph: number, color: number, ink: number): void => {
+      const pts: Phaser.Math.Vector2[] = [];
+      const n = 30;
+      for (let i = 0; i <= n; i++) {
+        const u = i / n;
+        const peak = Math.abs(Math.sin(u * Math.PI * k + ph));
+        pts.push(new Phaser.Math.Vector2(bx + u * bw, y0 - amp * peak * (0.6 + 0.4 * Math.sin(u * 9.1 + ph))));
       }
-      g.fillRect(cx - 2.2 * r, cy + 0.3 * r, 4.4 * r, 0.75 * r);
-      g.lineBetween(cx - 2.3 * r, cy + 1.05 * r, cx + 2.3 * r, cy + 1.05 * r);
+      g.fillStyle(color, 1);
+      g.fillPoints([...pts, new Phaser.Math.Vector2(bx + bw, bb), new Phaser.Math.Vector2(bx, bb)], true);
+      if (ink > 0) g.lineStyle(1.5, PALETTE.ink, ink).strokePoints(pts);
     };
-    cloud(bx + bw * 0.22, top + 1.25 * cell, 1);
-    cloud(bx + bw * 0.6, top + 0.6 * cell, 0.8);
+    range(horizon + 0.45 * cell, 0.75 * cell, 2.2, 0.4, 0xc9d1cd, 0.12);
+    range(horizon + 0.75 * cell, 0.45 * cell, 3.1, 1.3, 0xc6c7b2, 0.18);
+    // Horizon haze over the foot of the range.
+    g.fillStyle(0xf4eedb, 0.55).fillRect(bx, horizon + 0.55 * cell, bw, 0.3 * cell);
     // Two birds over the camp.
     g.lineStyle(2, PALETTE.ink, 0.5);
     for (const [x, y] of [
@@ -654,14 +675,13 @@ export class Play extends Phaser.Scene {
       g.lineTo(x + 7, y - 3);
       g.strokePath();
     }
-    // The highest the wall may rise: a red tie-line between the tower tops.
-    g.fillStyle(PALETTE.danger, 0.6);
-    for (let x = bx; x < bx + bw; x += 16) g.fillRect(x, top, 9, 3);
   }
 
-  /** Far ridge the rival camp stands on, hatched beneath its inked contour. */
+  /** The rival's hill (the camp stands on its crest) and the ground falling to your wall. */
   private drawRidge(g: Phaser.GameObjects.Graphics, bx: number, bw: number): void {
     const cell = this.L.cell;
+    const top = this.L.boardTop;
+    const bb = this.boardBottom;
     const y0 = this.camp.ridgeY;
     const n = 24;
     const pts: Phaser.Math.Vector2[] = [];
@@ -670,57 +690,98 @@ export class Play extends Phaser.Scene {
       const y = y0 + 0.12 * cell + 0.2 * cell * Math.sin(u * Math.PI * 2.3 + 1.1) * (1 - u * 0.6);
       pts.push(new Phaser.Math.Vector2(bx + u * bw, y));
     }
-    const band = 0.5 * cell;
-    g.fillStyle(PALETTE.ridge, 1);
-    g.fillPoints([...pts, ...pts.map((p) => new Phaser.Math.Vector2(p.x, p.y + band)).reverse()], true);
+    // Ground: warmer and darker as it comes nearer (down the screen), in soft bands under the contour.
+    const bands = 10;
+    for (let i = bands - 1; i >= 0; i--) {
+      const off = ((bb - y0) * i) / bands;
+      const c = lerpColor(0xd6c9a2, 0xc2b088, i / (bands - 1));
+      g.fillStyle(c, 1);
+      g.fillPoints([...pts.map((p) => new Phaser.Math.Vector2(p.x, p.y + off)), new Phaser.Math.Vector2(bx + bw, bb), new Phaser.Math.Vector2(bx, bb)], true);
+    }
     g.lineStyle(3, PALETTE.ink, 0.7).strokePoints(pts);
-    // Woodcut shading: short strokes under the contour, fading into the air below.
-    g.lineStyle(1.5, PALETTE.ink, 0.3);
+    // Woodcut shading: short strokes under the contour.
+    const band = 0.5 * cell;
+    g.lineStyle(1.5, PALETTE.ink, 0.25);
     pts.forEach((p, i) => {
       if (i % 2) return;
       g.lineBetween(p.x, p.y + 6, p.x - 6, p.y + band * 0.55);
       g.lineBetween(p.x + 8, p.y + band * 0.3, p.x + 3, p.y + band * 0.9);
     });
+    // The camp's own shadows on the hill (light from the top left, so they fall right).
+    const k = this.camp;
+    g.fillStyle(PALETTE.ink, 0.14);
+    g.fillEllipse(k.campX + 0.2 * cell, k.baseY, 1.6 * cell, 0.22 * cell);
+    g.fillEllipse(k.ex + 0.25 * cell, k.baseY, 2.1 * cell, 0.24 * cell);
+    // Drop lanes over everything: every other column a breath darker, edges dotted.
+    g.fillStyle(PALETTE.ink, 0.045);
+    for (let c = 1; c < this.cols; c += 2) g.fillRect(bx + c * cell, top, cell, bb - top);
+    g.fillStyle(PALETTE.ink, 0.16);
+    for (let c = 1; c < this.cols; c++) {
+      for (let y = top + 6; y < bb; y += 14) g.fillRect(bx + c * cell - 1, y, 2, 6);
+    }
+    // The highest the wall may rise: a red tie-line between the tower tops.
+    g.fillStyle(PALETTE.danger, 0.6);
+    for (let x = bx; x < bx + bw; x += 16) g.fillRect(x, top, 9, 3);
   }
 
-  /** Your keep: towers either side of the board (their tops are the KO line) and a gatehouse foundation. */
+  /**
+   * Your keep: round towers either side of the board (their tops are the KO line) and a
+   * gatehouse foundation. Towers are shaded as drums, lit from the left.
+   */
   private drawTowers(g: Phaser.GameObjects.Graphics, bx: number, top: number, bw: number, bb: number): void {
     const tw = 15;
     const capY = top - 12;
+    // Drum shading, left to right across a tower: lit, face, turning away, core shadow, reflected.
+    const drum = [0x837767, 0x6c6256, 0x5a5148, 0x463f38, 0x3a332d];
+    const strips = (x: number, y: number, w: number, h: number, ramp: number[]): void => {
+      const sw = w / ramp.length;
+      ramp.forEach((c, i) => g.fillStyle(c, 1).fillRect(x + i * sw, y, sw + 0.5, h));
+    };
     for (const sx of [bx - tw, bx + bw]) {
-      g.fillStyle(PALETTE.wall, 1).fillRect(sx, capY, tw, bb - capY);
-      g.lineStyle(2, PALETTE.wallDark, 1);
+      strips(sx, capY, tw, bb - capY, drum);
+      // Courses follow the drum: joints, and a lit lip on each course.
+      g.lineStyle(1.5, PALETTE.wallDark, 0.9);
       for (let y = capY + 14, k = 0; y < bb; y += 14, k++) {
         g.lineBetween(sx, y, sx + tw, y);
         const jx = sx + (k % 2 ? tw * 0.35 : tw * 0.7);
         g.lineBetween(jx, y, jx, y + 14);
       }
-      // Corbelled cap with two merlons.
-      g.fillStyle(PALETTE.masonryLight, 1).fillRect(sx - 3, capY - 4, tw + 6, 8);
-      g.fillStyle(PALETTE.wall, 1);
-      g.fillRect(sx - 3, capY - 14, 7, 10);
-      g.fillRect(sx + tw - 4, capY - 14, 7, 10);
+      g.lineStyle(1, 0xb3a68f, 0.35);
+      for (let y = capY + 15.5; y < bb; y += 14) g.lineBetween(sx + 1, y, sx + tw * 0.45, y);
+      // Corbelled cap: lit top face, shaded front, then two merlons with tops and right sides.
+      strips(sx - 3, capY - 4, tw + 6, 8, [0xa8987c, 0x8d7b62, 0x7a6a55, 0x655847]);
+      g.fillStyle(0xc4b598, 1).fillRect(sx - 3, capY - 4, tw + 6, 2);
+      for (const mx of [sx - 3, sx + tw - 4]) {
+        g.fillStyle(PALETTE.wall, 1).fillRect(mx, capY - 14, 7, 10);
+        g.fillStyle(0x8d7b62, 1).fillRect(mx, capY - 14, 7, 2.5);
+        g.fillStyle(PALETTE.wallDark, 1).fillRect(mx + 5, capY - 11.5, 2, 7.5);
+        g.lineStyle(2, PALETTE.ink, 0.9).strokeRect(mx, capY - 14, 7, 10);
+      }
       g.lineStyle(2, PALETTE.ink, 0.9);
       g.strokeRect(sx - 3, capY - 4, tw + 6, 8);
-      g.strokeRect(sx - 3, capY - 14, 7, 10);
-      g.strokeRect(sx + tw - 4, capY - 14, 7, 10);
       g.strokeRect(sx, capY + 4, tw, bb - capY - 4);
-      // Arrow slits.
-      g.fillStyle(PALETTE.ink, 1);
-      for (const f of [0.3, 0.62]) g.fillRect(sx + tw / 2 - 1.5, top + (bb - top) * f, 3, 14);
+      // Arrow slits, with a lit sill under each.
+      for (const f of [0.3, 0.62]) {
+        const y = top + (bb - top) * f;
+        g.fillStyle(PALETTE.ink, 1).fillRect(sx + tw / 2 - 1.5, y, 3, 14);
+        g.fillStyle(0xa8987c, 0.8).fillRect(sx + tw / 2 - 2.5, y + 14, 5, 1.5);
+      }
     }
-    // Foundation course with a gate arch at the centre.
+    // Foundation course: lit top edge, shaded underside, gate arch at the centre.
     const fy = bb;
     const fh = 17;
-    g.fillStyle(PALETTE.wall, 1).fillRect(bx - tw, fy, bw + 2 * tw, fh);
+    strips(bx - tw, fy, bw + 2 * tw, fh, [0x6c6256]);
+    g.fillStyle(0x3a332d, 1).fillRect(bx - tw, fy + fh - 4, bw + 2 * tw, 4);
+    g.fillStyle(0x8d7b62, 1).fillRect(bx - tw, fy, bw + 2 * tw, 2.5);
     g.lineStyle(2, PALETTE.wallDark, 1);
-    for (let x = bx - tw + 22; x < bx + bw + tw; x += 44) g.lineBetween(x, fy, x, fy + fh);
+    for (let x = bx - tw + 22; x < bx + bw + tw; x += 44) g.lineBetween(x, fy + 2.5, x, fy + fh);
     g.lineStyle(2, PALETTE.ink, 0.9).strokeRect(bx - tw, fy, bw + 2 * tw, fh);
     const gx = bx + bw / 2;
     g.fillStyle(PALETTE.ink, 1);
     g.fillRect(gx - 16, fy + 6, 32, fh - 6);
     g.fillCircle(gx, fy + 7, 16);
     g.fillStyle(PALETTE.wall, 1).fillRect(gx - 18, fy - 12, 36, 12);
+    g.fillStyle(0x8d7b62, 1).fillRect(gx - 18, fy - 12, 36, 2.5);
     g.lineStyle(1.5, PALETTE.timber, 1);
     for (let x = gx - 10; x <= gx + 10; x += 6.6) g.lineBetween(x, fy + 1, x, fy + fh);
   }
@@ -733,14 +794,32 @@ export class Play extends Phaser.Scene {
       .image(k.campX, k.baseY, CAMP_KEY)
       .setOrigin(0.5, 1)
       .setScale(k.s * 0.85)
+      .setAlpha(CAMP_HAZE)
       .setDepth(0.3);
-    this.add.image(k.ex, k.baseY, ENGINE_KEY).setOrigin(0.5, 1).setScale(k.s).setDepth(0.3);
+    this.add.image(k.ex, k.baseY, ENGINE_KEY).setOrigin(0.5, 1).setScale(k.s).setAlpha(CAMP_HAZE).setDepth(0.3);
     this.arm = this.add
       .image(k.pivot.x, k.pivot.y, ARM_KEY)
       .setOrigin(ARM_PIVOT.x / ARM_W, ARM_PIVOT.y / ARM_H)
       .setScale(k.s)
       .setAngle(ARM_COCKED)
+      .setAlpha(CAMP_HAZE)
       .setDepth(0.25);
+    // Clouds ride above the far range and drift slowly (see startDrift), the nearest layer of sky.
+    const top = this.L.boardTop;
+    const bw = this.cols * cell;
+    this.clouds = (
+      [
+        [0.22, 1.25, 1],
+        [0.6, 0.6, 0.8],
+      ] as const
+    ).map(([u, v, kk]) =>
+      this.add
+        .image(this.L.boardX + bw * u, top + v * cell, CLOUD_KEY)
+        .setOrigin(80 / CLOUD_W, 34 / CLOUD_H)
+        .setScale((0.16 * cell * kk) / 22)
+        .setDepth(0.2)
+    );
+    this.cloudX = this.clouds.map((c) => c.x);
     this.pileImgs = k.pile.map((p) =>
       this.add
         .image(p.x, p.y, STONE_KEY)
@@ -767,6 +846,22 @@ export class Play extends Phaser.Scene {
       );
     }
     this.wallG = this.add.graphics().setDepth(0.5);
+  }
+
+  /** Slow sideways drift of the clouds: the far sky moves, the wall does not (parallax). */
+  private startDrift(): void {
+    this.clouds.forEach((c, i) => {
+      c.setX(this.cloudX[i] ?? c.x);
+      if (this.reduceMotion) return;
+      this.tweens.add({
+        targets: c,
+        x: c.x + (i ? -0.45 : 0.35) * this.L.cell,
+        duration: i ? 14000 : 11000,
+        ease: 'Sine.easeInOut',
+        yoyo: true,
+        repeat: -1,
+      });
+    });
   }
 
   /** Swings the trebuchet: a short wind-up, the release, then it settles and re-cocks. */
@@ -806,6 +901,7 @@ export class Play extends Phaser.Scene {
     const g = this.wallG.clear();
     const { cell, boardX: bx } = this.L;
     const bb = this.boardBottom;
+    const m = cell * 0.26;
     heights.forEach((h, c) => {
       if (h === 0) return;
       const x = bx + c * cell;
@@ -815,16 +911,20 @@ export class Play extends Phaser.Scene {
       for (let r = 1; r < h; r++) g.lineBetween(x, bb - r * cell, x + cell, bb - r * cell);
       g.lineBetween(x, y, x, bb);
       g.lineBetween(x + cell, y, x + cell, bb);
-      // Coping and merlons on top of this column.
-      const m = cell * 0.26;
+      // Coping: lit top face over a shaded front; merlons with a top face and a dark right side.
       g.fillStyle(PALETTE.masonryLight, 1).fillRect(x, y - 6, cell, 6);
-      g.fillStyle(PALETTE.masonry, 1);
-      g.fillRect(x + cell * 0.1, y - 15, m, 9);
-      g.fillRect(x + cell * 0.64, y - 15, m, 9);
-      g.lineStyle(2, PALETTE.ink, 0.85);
-      g.strokeRect(x + cell * 0.1, y - 15, m, 9);
-      g.strokeRect(x + cell * 0.64, y - 15, m, 9);
-      g.lineBetween(x, y - 6, x + cell, y - 6);
+      g.fillStyle(0xb9a789, 1).fillRect(x, y - 6, cell, 2);
+      for (const mx of [x + cell * 0.1, x + cell * 0.64]) {
+        g.fillStyle(PALETTE.masonry, 1).fillRect(mx, y - 15, m, 9);
+        g.fillStyle(0xa8967a, 1).fillRect(mx, y - 15, m, 2.5);
+        g.fillStyle(PALETTE.wallDark, 1).fillRect(mx + m - 3, y - 12.5, 3, 6.5);
+        g.lineStyle(2, PALETTE.ink, 0.85).strokeRect(mx, y - 15, m, 9);
+      }
+      g.lineStyle(2, PALETTE.ink, 0.85).lineBetween(x, y - 6, x + cell, y - 6);
+      // A taller neighbour to the left shades this column's face.
+      if ((heights[c - 1] ?? 0) > h || c === 0) {
+        g.fillStyle(0x000000, 0.16).fillRect(x, y - 6, cell * 0.12, h * cell + 6);
+      }
     });
   }
 
@@ -1015,6 +1115,7 @@ export class Play extends Phaser.Scene {
     this.landShake?.remove();
     this.landShake = null;
     this.tweens.killAll();
+    this.startDrift();
     this.fx.clear(true, true);
     this.colFlash.setFillStyle(PALETTE.gold, 0);
     this.chainText = null;
@@ -1339,7 +1440,15 @@ export class Play extends Phaser.Scene {
       targets: img,
       tweens: [
         { scale: this.sc * 1.22, delay, duration: 60, ease: 'Quad.easeOut' },
-        { scale: this.sc * 0.4, alpha: 0, duration: BURST_MS, ease: 'Back.easeIn' },
+        // Pops off the wall toward you: swells, tilts and fades as it leaves.
+        {
+          scale: this.sc * 1.6,
+          alpha: { value: 0, ease: 'Quad.easeOut' },
+          angle: (Math.random() - 0.5) * 24,
+          y: img.y - this.L.cell * 0.12,
+          duration: BURST_MS + 40,
+          ease: 'Quad.easeIn',
+        },
       ],
       onComplete: () => img.destroy(),
     });
@@ -1551,12 +1660,17 @@ export class Play extends Phaser.Scene {
     const { x: sx, y: sy } = this.camp.release;
     e.cells.forEach((p, i) => {
       const cell = this.makeCell(STONE, sx, sy);
-      const img = cell.img.setAlpha(0);
+      // It starts small (far off, by the engine) and grows as it comes at the wall.
+      const img = cell.img.setAlpha(0).setScale(this.sc * BOULDER_FAR);
       this.put(p.c, p.r, cell);
       this.flying.add(img);
       const tx = this.cellX(p.c);
       const ty = this.cellY(p.r);
       const peak = Math.max(this.L.cell * 1.2, (ty - sy) * 0.25);
+      // Its shadow on the wall: wide, faint and offset while the boulder is far, gathering under it as it lands.
+      const shadow = this.add.image(tx, ty, SHADOW_KEY).setDepth(1.7).setAlpha(0);
+      this.fx.add(shadow);
+      const sw = this.L.cell / 64;
       this.tweens.addCounter({
         from: 0,
         to: 1,
@@ -1567,11 +1681,21 @@ export class Play extends Phaser.Scene {
           img.setAlpha(1);
         },
         onUpdate: (tw) => {
-          if (!this.flying.has(img)) return;
+          if (!this.flying.has(img)) {
+            shadow.setVisible(false);
+            return;
+          }
           const u = tw.getValue() ?? 0;
           img.setPosition(sx + (tx - sx) * u, sy + (ty - sy) * u * u - peak * 4 * u * (1 - u));
           img.setAngle(u * 300);
+          const off = (1 - u) * this.L.cell * 0.5;
+          shadow
+            .setPosition(tx + off * 0.6, ty + off)
+            .setScale(sw * (1.5 - 0.6 * u), sw * (0.8 - 0.25 * u))
+            .setAlpha(0.15 + 0.45 * u * u);
         },
+        // A boulder retargeted mid-flight never reaches the landing callback below.
+        onComplete: () => shadow.destroy(),
       });
       // Keeps the sprite "tweening" (so resync and the tremble leave it alone) until it lands.
       this.tweens.add({
@@ -1579,9 +1703,13 @@ export class Play extends Phaser.Scene {
         scale: this.sc,
         delay: lead + i * 70,
         duration: BOULDER_FLIGHT_MS,
+        ease: 'Quad.easeIn',
         onComplete: () => {
+          shadow.destroy();
+          if (!this.flying.has(img)) return;
           img.setPosition(tx, ty).setAngle(0);
           this.flying.delete(img);
+          this.impact(img, tx, ty);
         },
       });
     });
@@ -1589,6 +1717,36 @@ export class Play extends Phaser.Scene {
     this.landShake = this.time.delayedCall(lead + BOULDER_FLIGHT_MS, () => this.shake(180, 0.006));
     if (this.tipOn) this.hideTip();
     sfx.stoneLand();
+  }
+
+  /** A boulder strikes the wall: a white flash, a squash into the stone (the dent) and a dust puff. */
+  private impact(img: Phaser.GameObjects.Image, x: number, y: number): void {
+    if (this.reduceMotion) return;
+    const cell = this.L.cell;
+    const flash = this.add.image(x, y, SPARK_KEY).setDepth(4).setScale(cell / 14).setAlpha(0.85);
+    this.fx.add(flash);
+    this.tweens.add({ targets: flash, alpha: 0, scale: cell / 9, duration: 160, ease: 'Quad.easeOut', onComplete: () => flash.destroy() });
+    this.tweens.add({ targets: img, scaleX: this.sc * 1.1, scaleY: this.sc * 0.86, duration: 60, yoyo: true, ease: 'Quad.easeOut' });
+    for (let i = 0; i < 5; i++) {
+      const side = i % 2 ? 1 : -1;
+      const d = this.add
+        .image(x + side * cell * 0.2, y + cell * 0.3, SPARK_KEY)
+        .setTint(0xb9aa8a)
+        .setDepth(3.5)
+        .setScale(1.6)
+        .setAlpha(0.8);
+      this.fx.add(d);
+      this.tweens.add({
+        targets: d,
+        x: x + side * cell * (0.45 + 0.12 * i),
+        y: y + cell * (0.15 - 0.1 * i),
+        scale: 3.2 + 0.3 * i,
+        alpha: 0,
+        duration: 380 + 40 * i,
+        ease: 'Cubic.easeOut',
+        onComplete: () => d.destroy(),
+      });
+    }
   }
 
   private onKo(): void {

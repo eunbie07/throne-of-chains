@@ -46,6 +46,11 @@ export const CAMP_H = 110;
 export const TARGET_KEY = 'target';
 /** Swallowtail cloth, drawn white so it can be tinted (battle cries, the volley banner). */
 export const BANNER_KEY = 'banner';
+/** Drifting cloud and a soft blob shadow (boulders in flight, the camp on its hill). */
+export const CLOUD_KEY = 'cloud';
+export const CLOUD_W = 160;
+export const CLOUD_H = 64;
+export const SHADOW_KEY = 'soft-shadow';
 
 export const PALETTE = {
   parchment: 0xefe0bd,
@@ -139,31 +144,110 @@ const drawCharge = (
   }
 };
 
+/** Mixes two #rrggbb colours (t = 0 gives a, 1 gives b). */
+const mix = (a: string, b: string, t: number): string => {
+  const p = (h: string, i: number): number => parseInt(h.slice(1 + i * 2, 3 + i * 2), 16);
+  const c = [0, 1, 2].map((i) => Math.round(p(a, i) + (p(b, i) - p(a, i)) * t));
+  return `rgb(${c[0] ?? 0},${c[1] ?? 0},${c[2] ?? 0})`;
+};
+
+/** One light for the whole keep: from the top left. Tiles extrude toward the bottom right. */
+/** Fit inside the 128 px texture with room for the blurred contact shadow (no hard edge when scaled). */
+const EXTRUDE = { x: 4, y: 9 };
+const TILE_FIT = { s: 0.88, x: 1, y: -1.5 };
+
+/** Scratch canvas for the charge, so its relief shadow follows the silhouette only. */
+let chargeCanvas: HTMLCanvasElement | null = null;
+
 const drawCrestTile = (
   g: CanvasRenderingContext2D,
   color: number,
   seed: number
 ) => {
-  // Flat enamel on a darker stone lip; edges and charge are slightly off, like a hand-inked tile.
+  // A carved enamel tile standing proud of the wall: soft contact shadow, a darker extruded
+  // side, a bevelled rim lit from the top left, then the charge raised in relief.
   const field = FIELDS[color];
   const charge = CHARGES[color];
   if (!field || !charge) return;
   const t = tileLayout(seed);
-  g.fillStyle = field.dark;
-  g.fill(new Path2D(t.lip));
-  g.fillStyle = field.base;
-  g.fill(new Path2D(t.face));
+  const lip = new Path2D(t.lip);
+  const face = new Path2D(t.face);
   g.save();
-  g.translate(t.dx, t.dy);
-  g.translate(64, 64);
-  g.rotate(t.rot);
-  g.translate(-64, -64);
-  drawCharge(g, charge, field.base);
+  g.translate(TILE_FIT.x, TILE_FIT.y);
+  g.scale(TILE_FIT.s, TILE_FIT.s);
+  // Extruded body, deepest slice first (it alone casts the contact shadow).
+  const steps = EXTRUDE.y;
+  for (let k = steps; k >= 1; k--) {
+    g.save();
+    if (k === steps) {
+      g.shadowColor = 'rgba(24,14,6,0.55)';
+      g.shadowBlur = 5;
+      g.shadowOffsetX = 2;
+      g.shadowOffsetY = 3;
+    }
+    g.translate((EXTRUDE.x * k) / steps / TILE_FIT.s, k / TILE_FIT.s);
+    if (k === steps) {
+      // Inked outer edge of the solid, as on every other woodcut shape.
+      g.strokeStyle = INK;
+      g.lineWidth = 5;
+      g.stroke(lip);
+      g.shadowColor = 'transparent';
+    }
+    g.fillStyle = mix(field.dark, '#000000', 0.12 + (0.3 * k) / steps);
+    g.fill(lip);
+    g.restore();
+  }
+  // Bevelled rim: lit top-left, falling into shade bottom-right.
+  const rim = g.createLinearGradient(4, 4, 124, 124);
+  rim.addColorStop(0, mix(field.base, '#ffffff', 0.4));
+  rim.addColorStop(0.45, field.base);
+  rim.addColorStop(1, field.dark);
+  g.fillStyle = rim;
+  g.fill(lip);
+  g.strokeStyle = 'rgba(20,10,4,0.45)';
+  g.lineWidth = 2;
+  g.stroke(lip);
+  // Face: a gentle sheen so the colour stays flat enough to read at a glance.
+  const sheen = g.createLinearGradient(10, 8, 118, 114);
+  sheen.addColorStop(0, mix(field.base, '#ffffff', 0.14));
+  sheen.addColorStop(0.55, field.base);
+  sheen.addColorStop(1, mix(field.base, '#000000', 0.12));
+  g.fillStyle = sheen;
+  g.fill(face);
+  // Inner bevel: shade under the top-left rim, catch-light above the bottom-right rim.
+  g.save();
+  g.clip(face);
+  g.lineWidth = 5;
+  g.strokeStyle = 'rgba(20,10,4,0.28)';
+  g.translate(2.5, 2.5);
+  g.stroke(face);
+  g.translate(-5, -5);
+  g.strokeStyle = 'rgba(255,248,230,0.22)';
+  g.stroke(face);
+  g.restore();
+  // Charge in relief: drawn alone, then stamped with a shadow cast down-right.
+  chargeCanvas ??= document.createElement('canvas');
+  chargeCanvas.width = TEX;
+  chargeCanvas.height = TEX;
+  const cg = chargeCanvas.getContext('2d');
+  if (cg) {
+    cg.translate(t.dx, t.dy);
+    cg.translate(64, 64);
+    cg.rotate(t.rot);
+    cg.translate(-64, -64);
+    drawCharge(cg, charge, field.base);
+    g.shadowColor = 'rgba(16,8,2,0.5)';
+    g.shadowBlur = 2;
+    g.shadowOffsetX = 2;
+    g.shadowOffsetY = 3;
+    g.drawImage(chargeCanvas, 0, 0);
+  }
   g.restore();
 };
 
 const drawStone = (g: CanvasRenderingContext2D): void => {
-  // Irregular catapult boulder (fixed offsets so it is identical every boot).
+  // Irregular catapult boulder (fixed offsets so it is identical every boot), shaded as a
+  // rough sphere lit from the top left.
   const offs = [
     0.95, 1.02, 0.9, 1.05, 0.97, 0.88, 1.0, 0.93, 1.04, 0.9, 0.98, 1.03,
   ];
@@ -173,12 +257,27 @@ const drawStone = (g: CanvasRenderingContext2D): void => {
     pts.push(64 + Math.cos(a) * 54 * o, 66 + Math.sin(a) * 52 * o);
   });
   poly(g, pts);
-  const grad = g.createRadialGradient(48, 44, 8, 64, 66, 60);
-  grad.addColorStop(0, '#b9b3aa');
-  grad.addColorStop(0.6, '#8a837a');
-  grad.addColorStop(1, '#5d5750');
+  const grad = g.createRadialGradient(44, 40, 4, 60, 62, 64);
+  grad.addColorStop(0, '#dcd6cc');
+  grad.addColorStop(0.35, '#a39c92');
+  grad.addColorStop(0.75, '#6e675f');
+  grad.addColorStop(1, '#3e3934');
   g.fillStyle = grad;
   g.fill();
+  // Core shadow hugging the lower-right limb.
+  g.save();
+  g.clip();
+  g.strokeStyle = 'rgba(20,14,10,0.35)';
+  g.lineWidth = 16;
+  g.translate(6, 7);
+  g.stroke();
+  g.restore();
+  // Specular glint.
+  g.fillStyle = 'rgba(255,252,240,0.55)';
+  g.beginPath();
+  g.ellipse(42, 36, 11, 7, -0.6, 0, Math.PI * 2);
+  g.fill();
+  poly(g, pts);
   g.strokeStyle = '#2f2b27';
   g.lineWidth = 5;
   g.stroke();
@@ -192,6 +291,44 @@ const drawStone = (g: CanvasRenderingContext2D): void => {
   g.lineTo(86, 56);
   g.lineTo(100, 58);
   g.stroke();
+};
+
+/** Fluffy inked cloud, its underside a cooler shade (drifts as a sprite over the baked sky). */
+const drawCloud = (g: CanvasRenderingContext2D): void => {
+  const r = 22;
+  const cx = 80;
+  const cy = 34;
+  const puffs = [
+    [-1.6, 0.3, 0.8],
+    [-0.6, -0.3, 1.1],
+    [0.6, -0.1, 1],
+    [1.6, 0.35, 0.75],
+  ] as const;
+  const body = new Path2D();
+  for (const [dx, dy, rr] of puffs) {
+    body.moveTo(cx + dx * r + rr * r, cy + dy * r);
+    body.arc(cx + dx * r, cy + dy * r, rr * r, 0, Math.PI * 2);
+  }
+  body.rect(cx - 2.2 * r, cy + 0.3 * r, 4.4 * r, 0.75 * r);
+  g.strokeStyle = 'rgba(43,26,15,0.4)';
+  g.lineWidth = 4;
+  g.stroke(body);
+  const shade = g.createLinearGradient(0, cy - 1.4 * r, 0, cy + 1.05 * r);
+  shade.addColorStop(0, '#fbf6e6');
+  shade.addColorStop(0.6, '#eee7d3');
+  shade.addColorStop(1, '#d2d4cc');
+  g.fillStyle = shade;
+  g.fill(body);
+};
+
+/** Soft round shadow (black, alpha falls off to the rim); scaled into ellipses where needed. */
+const drawShadow = (g: CanvasRenderingContext2D): void => {
+  const grad = g.createRadialGradient(32, 32, 2, 32, 32, 32);
+  grad.addColorStop(0, 'rgba(20,12,6,0.7)');
+  grad.addColorStop(0.55, 'rgba(20,12,6,0.35)');
+  grad.addColorStop(1, 'rgba(20,12,6,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 64, 64);
 };
 
 const canvasTexture = (
@@ -464,6 +601,8 @@ export const createTextures = (scene: Phaser.Scene): void => {
       );
   });
   canvasTexture(scene, STONE_KEY, TEX, TEX, drawStone);
+  canvasTexture(scene, CLOUD_KEY, CLOUD_W, CLOUD_H, drawCloud);
+  canvasTexture(scene, SHADOW_KEY, 64, 64, drawShadow);
   canvasTexture(scene, SPARK_KEY, 24, 24, (g) => {
     const grad = g.createRadialGradient(12, 12, 1, 12, 12, 12);
     grad.addColorStop(0, 'rgba(255,255,255,1)');
