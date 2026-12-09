@@ -1,5 +1,14 @@
 # Throne of Chains
 
+[Play on Reddit](https://www.reddit.com/r/throne_of_chains_dev/comments/1yenpql/) | [App listing](https://developers.reddit.com/apps/throne-of-chains)
+
+<p>
+  <img src="docs/submission/01-start-card.png" alt="Start card: the champion to beat" width="200">
+  <img src="docs/submission/02-chain.png" alt="A chain clearing crests" width="200">
+  <img src="docs/submission/03-incoming-boulders.png" alt="The champion's chain arriving as boulders" width="200">
+  <img src="docs/submission/04-result-card.png" alt="Result card" width="200">
+</p>
+
 A daily siege duel that lives inside a Reddit post. You duel the current champion's real recorded run, and every chain they made comes at you as boulders. The subreddit's Siege Log comment thread narrates the day: dethrones, siege-count milestones and a closing recap.
 
 If you beat the champion's score in 45 seconds, your run becomes the ghost the next person has to fight.
