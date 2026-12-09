@@ -8,7 +8,7 @@ Sections under "Page text" are meant to be pasted into Devpost.
 
 - App listing: https://developers.reddit.com/apps/throne-of-chains
 - Demo post: https://www.reddit.com/r/throne_of_chains_dev/comments/1yenpql/
-- Video (under 1 minute): add the YouTube link if a video is uploaded, otherwise leave this field empty
+- Video (under 1 minute): https://www.youtube.com/shorts/Dof_Q8TH2Eo
 - Code repository (optional): https://github.com/eunbie07/throne-of-chains
 
 ---

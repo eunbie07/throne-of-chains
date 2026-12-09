@@ -1,6 +1,6 @@
 # Throne of Chains
 
-[Play on Reddit](https://www.reddit.com/r/throne_of_chains_dev/comments/1yenpql/) | [App listing](https://developers.reddit.com/apps/throne-of-chains)
+[Play on Reddit](https://www.reddit.com/r/throne_of_chains_dev/comments/1yenpql/) | [App listing](https://developers.reddit.com/apps/throne-of-chains) | [Trailer](https://www.youtube.com/shorts/Dof_Q8TH2Eo)
 
 <p>
   <img src="docs/submission/01-start-card.png" alt="Start card: the champion to beat" width="200">
